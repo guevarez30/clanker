@@ -26,7 +26,7 @@ Requirements:
 Install from git:
 
 ```bash
-cargo install --git https://github.com/<org>/clanker
+cargo install --git https://github.com/guevarez30/clanker
 ```
 
 Initialize config, state dirs, and Codex skill:
@@ -44,7 +44,7 @@ clanker --help
 For local development:
 
 ```bash
-git clone <repo-url> clanker
+git clone https://github.com/guevarez30/clanker.git
 cd clanker
 cargo install --path .
 clanker init
