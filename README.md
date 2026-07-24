@@ -133,6 +133,7 @@ kill_after_timeout = false
 [clanker]
 prompt = "use clanker skill"
 codex_bin = "codex"
+codex_args = ["--skip-git-repo-check"]
 idle_timeout_seconds = 1800
 ignore = [
   ".git",

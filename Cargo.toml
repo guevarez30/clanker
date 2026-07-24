@@ -7,4 +7,3 @@ edition = "2024"
 anstyle = "1"
 clap = { version = "4", features = ["derive", "cargo"] }
 comfy-table = "7"
-dirs = "6"

@@ -30,6 +30,7 @@ kill_after_timeout = false
 [clanker]
 prompt = "use clanker skill"
 codex_bin = "codex"
+codex_args = ["--skip-git-repo-check"]
 idle_timeout_seconds = 1800
 ignore = [
   ".git",
@@ -67,6 +68,7 @@ struct Config {
     logs_dir: PathBuf,
     default_prompt: String,
     codex_bin: String,
+    codex_args: Vec<String>,
     one_per_directory: bool,
     startup_grace_ms: u64,
     stop_timeout_ms: u64,
@@ -229,6 +231,7 @@ fn start(options: StartOptions) -> Result<(), String> {
 
     let child = Command::new(&config.codex_bin)
         .arg("exec")
+        .args(&config.codex_args)
         .arg("-C")
         .arg(&cwd)
         .arg(&prompt)
@@ -575,8 +578,9 @@ fn default_config_path() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(value));
     }
 
-    let config_dir = dirs::config_dir()
-        .ok_or_else(|| "could not determine user config directory".to_string())?
+    let config_dir = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or(home_dir()?.join(".config"))
         .join("clanker");
     Ok(config_dir.join("clanker.toml"))
 }
@@ -586,15 +590,21 @@ fn default_state_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(value));
     }
 
-    let base = dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .ok_or_else(|| "could not determine user state directory".to_string())?;
-    Ok(base.join("clanker"))
+    let state_dir = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or(home_dir()?.join(".local/state"))
+        .join("clanker");
+    Ok(state_dir)
 }
 
 fn codex_skill_path() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "could not determine home directory".to_string())?;
-    Ok(home.join(".codex/skills/clanker/SKILL.md"))
+    Ok(home_dir()?.join(".codex/skills/clanker/SKILL.md"))
+}
+
+fn home_dir() -> Result<PathBuf, String> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| "could not determine home directory".to_string())
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -810,6 +820,7 @@ impl Config {
             state_dir,
             default_prompt: DEFAULT_PROMPT.to_string(),
             codex_bin: "codex".to_string(),
+            codex_args: Vec::new(),
             one_per_directory: true,
             startup_grace_ms: DEFAULT_STARTUP_GRACE_MS,
             stop_timeout_ms: DEFAULT_STOP_TIMEOUT_MS,
@@ -842,6 +853,7 @@ impl Config {
             ("process", "kill_after_timeout") => self.kill_after_timeout = parse_bool(value)?,
             ("clanker", "prompt") => self.default_prompt = parse_string(value)?,
             ("clanker", "codex_bin") => self.codex_bin = parse_string(value)?,
+            ("clanker", "codex_args") => self.codex_args = parse_string_array(value)?,
             ("clanker", "idle_timeout_seconds") => {
                 self.idle_timeout_seconds = Some(parse_u64(value)?)
             }
