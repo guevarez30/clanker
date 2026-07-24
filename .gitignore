@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+
+# Clanker runtime state/logs
+/.clanker/
+/.clanker.log
+
+# Local env/config overrides
+.env
+.env.*
+*.local
+.localrc
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo

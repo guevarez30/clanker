@@ -1,0 +1,17 @@
+[state]
+dir = ".clanker"
+
+[logs]
+dir = ".clanker/logs"
+# max_age_seconds = 604800
+
+[process]
+one_per_directory = true
+startup_grace_ms = 750
+stop_timeout_ms = 5000
+kill_after_timeout = false
+
+[clanker]
+prompt = "use clanker skill"
+codex_bin = "codex"
+# ttl_seconds = 1800
