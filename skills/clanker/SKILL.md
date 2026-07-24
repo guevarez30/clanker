@@ -24,6 +24,16 @@ The CLI owns process lifecycle:
 * It records pid metadata and logs in the configured Clanker state directory.
 * It exposes process and log controls through `clanker list`, `clanker logs`,
   `clanker stop`, and `clanker prune`.
+* It handles external process timing such as startup grace, stop timeout, and
+  the runtime settings passed into the launch prompt.
+
+This skill owns in-worker repository timing:
+
+* In continuous mode, it decides when to search again while the Codex process is
+  already running.
+* It emits idle status to terminal output so the CLI-captured log shows the
+  worker is alive.
+* It exits normally after the continuous-mode idle timeout.
 
 Do not spawn another background Codex process from inside this skill. Do not use
 `nohup`, shell backgrounding, or recursive `clanker start`. The current Codex
@@ -92,15 +102,19 @@ Continuous mode must not become a silent long wait:
 * Never poll a running sleep/check command with a multi-minute wait.
 * Never use 5-minute waits.
 * Never run one `sleep 10` recheck and stop.
-* 30 minutes means 180 consecutive 10-second idle checks with no actionable
+* Use the idle timeout passed in the launch prompt when present. Otherwise,
+  default to 30 minutes.
+* Convert the timeout to consecutive 10-second idle checks. For the default,
+  30 minutes means 180 consecutive 10-second idle checks with no actionable
   Clanker comments.
 * During idle checking, write compact terminal status such as
-  `CLANKER idle: <n>/180` so the operator can see the agent is alive.
+  `CLANKER idle: <n>/<required_idle_checks>` so the operator can see the agent
+  is alive.
 * Keep idle status in terminal output, not chat, unless blocked or done.
 
-The CLI may also be configured with a worker TTL. If the current process is
-stopped by the supervisor or receives termination while idle, exit cleanly. Do
-not attempt to restart yourself; the operator can run `clanker start` again.
+If the current process is stopped by the CLI or receives termination while idle,
+exit cleanly. Do not attempt to restart yourself; the operator can run
+`clanker start` again.
 
 ### 1. Search the Repository
 
@@ -126,17 +140,50 @@ Exclude common generated or external directories when they are not already ignor
 
 ```text
 .git
-node_modules
-vendor
-dist
+.clanker
+.cache
+.next
+.nuxt
+.turbo
+.venv
+__pycache__
+bin
 build
 coverage
-.next
-target
-bin
+dist
+node_modules
 obj
+target
+vendor
 .generated
 ```
+
+Also obey any ignore list passed in the launch prompt, formatted like:
+
+```text
+Ignore these paths while searching for Clanker work:
+- target
+- node_modules
+```
+
+Treat those paths as repository-relative search exclusions. Do not inspect,
+modify, or validate generated work inside ignored paths unless the user
+explicitly overrides the ignore in the prompt.
+
+Also obey continuous-mode runtime settings passed in the launch prompt,
+formatted like:
+
+```text
+Clanker continuous-mode runtime:
+- idle_timeout_seconds: 1800
+- idle_check_interval_seconds: 10
+- required_idle_checks: 180
+- on idle timeout: print CLANKER idle-timeout and exit normally
+```
+
+Use `required_idle_checks` from the prompt when present. If only
+`idle_timeout_seconds` is present, divide by the 10-second check interval and
+round up. If no runtime settings are present, use 180 checks.
 
 Do not assume the first search result is the only task. Build a complete list of current Clanker comments before deciding which one to address.
 
@@ -291,8 +338,8 @@ verification search and report the result.
 Always search again from the current repository state rather than relying on the original search results, because edits may move line numbers or expose additional work.
 
 In continuous mode, do not summarize or finalize after a single empty 10-second
-recheck; continue until the idle counter reaches 180. In single-pass mode, do
-not wait after the final verification search.
+recheck; continue until the idle counter reaches the configured required idle
+checks. In single-pass mode, do not wait after the final verification search.
 
 ## Completion Conditions
 
@@ -306,9 +353,9 @@ A Clanker item is complete only when all of the following are true:
 * A new repository search no longer returns that Clanker item.
 
 In continuous mode, the overall Clanker run is complete only after no actionable
-`CLANKER` comments have appeared in tracked repository files for 30 continuous
-minutes. During that idle period, check every 10 seconds. This requires 180
-consecutive no-work checks. Fewer than 180 idle checks is incomplete.
+`CLANKER` comments have appeared in tracked repository files for the configured
+idle timeout. During that idle period, check every 10 seconds. Fewer than the
+configured required idle checks is incomplete.
 
 In single-pass mode, the overall Clanker run is complete when no actionable
 `CLANKER` comments remain after the post-fix verification search.
@@ -341,7 +388,7 @@ Only report these events:
 * A Clanker item was resolved.
 * A Clanker item is blocked.
 * Validation failed.
-* Continuous mode completed after the 30-minute idle timeout elapsed.
+* Continuous mode completed after the configured idle timeout elapsed.
 * Single-pass mode completed after the verification search.
 * User input or approval is required.
 
@@ -349,7 +396,7 @@ Do not report temporary idle state in chat. In continuous mode, write compact
 idle status to terminal output instead:
 
 ```text
-CLANKER idle: <n>/180
+CLANKER idle: <n>/<required_idle_checks>
 ```
 
 For each resolved Clanker, output one compact terminal status line:
@@ -364,15 +411,15 @@ When single-pass mode completes, report the compact result:
 CLANKER complete: <resolved-count> resolved | <blocked-count> blocked | no actionable comments remain
 ```
 
-When continuous mode has no Clanker comments but the 30-minute idle timeout has
+When continuous mode has no Clanker comments but the configured idle timeout has
 not elapsed, do not send a chat message and do not finalize. Sleep for 10
 seconds, search again, and emit the compact terminal idle status.
 
-When the 30-minute idle timeout elapses in continuous mode, output one compact
+When the configured idle timeout elapses in continuous mode, output one compact
 terminal status line:
 
 ```text
-CLANKER idle-timeout: no actionable comments for 30 minutes; stopping
+CLANKER idle-timeout: no actionable comments for <idle_timeout_seconds>s; stopping
 ```
 
 After emitting the idle-timeout line, exit the agent process normally. Do not

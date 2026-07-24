@@ -1,8 +1,4 @@
-[state]
-dir = ".clanker"
-
 [logs]
-dir = ".clanker/logs"
 # max_age_seconds = 604800
 
 [process]
@@ -14,4 +10,22 @@ kill_after_timeout = false
 [clanker]
 prompt = "use clanker skill"
 codex_bin = "codex"
-# ttl_seconds = 1800
+idle_timeout_seconds = 1800
+ignore = [
+  ".git",
+  ".clanker",
+  ".cache",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".venv",
+  "__pycache__",
+  "bin",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+  "obj",
+  "target",
+  "vendor",
+]

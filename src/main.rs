@@ -12,12 +12,44 @@ use clap::{Parser, Subcommand};
 use comfy_table::presets::NOTHING;
 use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table};
 
-const STATE_DIR: &str = ".clanker";
 const CLANKERS_DIR: &str = "clankers";
 const LOGS_DIR: &str = "logs";
 const DEFAULT_PROMPT: &str = "use clanker skill";
 const DEFAULT_STARTUP_GRACE_MS: u64 = 750;
 const DEFAULT_STOP_TIMEOUT_MS: u64 = 5_000;
+const DEFAULT_SKILL: &str = include_str!("../skills/clanker/SKILL.md");
+const DEFAULT_CONFIG: &str = r#"[logs]
+# max_age_seconds = 604800
+
+[process]
+one_per_directory = true
+startup_grace_ms = 750
+stop_timeout_ms = 5000
+kill_after_timeout = false
+
+[clanker]
+prompt = "use clanker skill"
+codex_bin = "codex"
+idle_timeout_seconds = 1800
+ignore = [
+  ".git",
+  ".clanker",
+  ".cache",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".venv",
+  "__pycache__",
+  "bin",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+  "obj",
+  "target",
+  "vendor",
+]
+"#;
 
 #[derive(Debug, Clone)]
 struct Clanker {
@@ -39,8 +71,9 @@ struct Config {
     startup_grace_ms: u64,
     stop_timeout_ms: u64,
     kill_after_timeout: bool,
-    ttl_seconds: Option<u64>,
+    idle_timeout_seconds: Option<u64>,
     log_max_age_seconds: Option<u64>,
+    ignore: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -55,15 +88,21 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     match Cli::parse().command {
-        Commands::Start { dir, prompt } => start(StartOptions {
+        Commands::Start {
+            dir,
+            prompt,
+            ignore,
+        } => start(StartOptions {
             dir: resolve_optional_dir(dir)?,
             prompt: prompt.join(" "),
+            ignore,
         }),
         Commands::List { dir } => list(resolve_optional_dir(dir)?),
         Commands::Logs { dir, follow, id } => logs(resolve_optional_dir(dir)?, &id, follow),
         Commands::Stop { dir, id } => stop(resolve_optional_dir(dir)?, id.as_deref()),
         Commands::Prune { dir } => prune(resolve_optional_dir(dir)?),
         Commands::Nuke => nuke(),
+        Commands::Init => init(),
     }
 }
 
@@ -73,8 +112,8 @@ fn run() -> Result<(), String> {
     version,
     arg_required_else_help = true,
     about = "Spawn, monitor, and maintain Codex Clanker workers",
-    long_about = "Manage Codex workers that resolve CLANKER comments in repositories.\n\nState and logs live in the Clanker install directory by default. Configure with clanker.toml or CLANKER_CONFIG.",
-    after_help = "Examples:\n  clanker start -C /repo/app\n  clanker list\n  clanker logs -f clanker-d635\n  clanker stop -C /repo/app\n  clanker prune\n  clanker nuke"
+    long_about = "Manage Codex workers that resolve CLANKER comments in repositories.\n\nConfig lives in your user config directory by default. State and logs live in your user state directory. Override with CLANKER_CONFIG or CLANKER_HOME.",
+    after_help = "Examples:\n  clanker init\n  clanker start -C /repo/app\n  clanker list\n  clanker logs -f clanker-d635\n  clanker stop -C /repo/app\n  clanker prune\n  clanker nuke"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -88,6 +127,10 @@ enum Commands {
         /// Repository directory. Defaults to current directory.
         #[arg(short = 'C', long = "dir", value_name = "DIR")]
         dir: Option<PathBuf>,
+
+        /// Extra path to ignore while searching. Can be passed more than once.
+        #[arg(long = "ignore", value_name = "PATH")]
+        ignore: Vec<String>,
 
         /// Prompt passed to Codex. Defaults to clanker.toml prompt.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -136,11 +179,15 @@ enum Commands {
 
     /// Stop every Clanker and remove all metadata and logs.
     Nuke,
+
+    /// Create default config, state dirs, and Codex skill if missing.
+    Init,
 }
 
 struct StartOptions {
     dir: Option<PathBuf>,
     prompt: String,
+    ignore: Vec<String>,
 }
 
 fn start(options: StartOptions) -> Result<(), String> {
@@ -169,6 +216,8 @@ fn start(options: StartOptions) -> Result<(), String> {
     } else {
         options.prompt
     };
+    let prompt = prompt_with_runtime(&prompt, config.idle_timeout_seconds);
+    let prompt = prompt_with_ignores(&prompt, &config.ignore, &options.ignore);
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -243,11 +292,8 @@ fn list(cwd: Option<PathBuf>) -> Result<(), String> {
 
     for clanker in clankers {
         let alive = process_alive(clanker.pid);
-        let expired = config
-            .ttl_seconds
-            .is_some_and(|ttl| epoch_secs().saturating_sub(clanker.started_at) > ttl);
         let age = age_label(clanker.started_at);
-        let status = clanker_status(alive, expired);
+        let status = clanker_status(alive);
         table.add_row(vec![
             status_cell(status),
             Cell::new(clanker.id),
@@ -394,6 +440,69 @@ fn nuke() -> Result<(), String> {
     Ok(())
 }
 
+fn init() -> Result<(), String> {
+    let config_path = default_config_path()?;
+    let config_dir = config_path
+        .parent()
+        .ok_or_else(|| format!("invalid config path {}", config_path.display()))?;
+    fs::create_dir_all(config_dir)
+        .map_err(|err| format!("create config dir {} failed: {err}", config_dir.display()))?;
+
+    if config_path.exists() {
+        println!("◌ config exists {}", config_path.display());
+    } else {
+        fs::write(&config_path, DEFAULT_CONFIG)
+            .map_err(|err| format!("write config {} failed: {err}", config_path.display()))?;
+        println!("✓ wrote config {}", config_path.display());
+    }
+
+    let config = Config::load()?;
+    let state = State::new(&config);
+    state.ensure_dirs()?;
+    println!("✓ state {}", state.dir.display());
+    println!("✓ logs  {}", state.logs_dir.display());
+
+    let skill_path = codex_skill_path()?;
+    let skill_dir = skill_path
+        .parent()
+        .ok_or_else(|| format!("invalid skill path {}", skill_path.display()))?;
+    fs::create_dir_all(skill_dir)
+        .map_err(|err| format!("create skill dir {} failed: {err}", skill_dir.display()))?;
+
+    install_codex_skill(&skill_path)?;
+
+    Ok(())
+}
+
+fn install_codex_skill(skill_path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(skill_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            fs::remove_file(skill_path)
+                .map_err(|err| format!("remove symlink {} failed: {err}", skill_path.display()))?;
+            fs::write(skill_path, DEFAULT_SKILL)
+                .map_err(|err| format!("write skill {} failed: {err}", skill_path.display()))?;
+            println!("✓ replaced symlinked skill {}", skill_path.display());
+        }
+        Ok(metadata) if metadata.is_file() => {
+            println!("◌ skill exists {}", skill_path.display());
+        }
+        Ok(_) => {
+            return Err(format!(
+                "skill path exists but is not a file: {}",
+                skill_path.display()
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::write(skill_path, DEFAULT_SKILL)
+                .map_err(|err| format!("write skill {} failed: {err}", skill_path.display()))?;
+            println!("✓ wrote skill {}", skill_path.display());
+        }
+        Err(err) => return Err(format!("read skill {} failed: {err}", skill_path.display())),
+    }
+
+    Ok(())
+}
+
 fn print_log(path: &Path, follow: bool) -> Result<(), String> {
     let mut file =
         File::open(path).map_err(|err| format!("open {} failed: {err}", path.display()))?;
@@ -443,14 +552,11 @@ fn resolve_optional_dir(dir: Option<PathBuf>) -> Result<Option<PathBuf>, String>
 #[derive(Clone, Copy)]
 enum ClankerStatus {
     Running,
-    Expired,
     Stale,
 }
 
-fn clanker_status(alive: bool, expired: bool) -> ClankerStatus {
-    if alive && expired {
-        ClankerStatus::Expired
-    } else if alive {
+fn clanker_status(alive: bool) -> ClankerStatus {
+    if alive {
         ClankerStatus::Running
     } else {
         ClankerStatus::Stale
@@ -460,13 +566,35 @@ fn clanker_status(alive: bool, expired: bool) -> ClankerStatus {
 fn status_cell(status: ClankerStatus) -> Cell {
     match status {
         ClankerStatus::Running => Cell::new("● running").fg(Color::Green),
-        ClankerStatus::Expired => Cell::new("◷ expired").fg(Color::Yellow),
         ClankerStatus::Stale => Cell::new("○ stale").fg(Color::DarkGrey),
     }
 }
 
-fn install_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn default_config_path() -> Result<PathBuf, String> {
+    if let Some(value) = env::var_os("CLANKER_CONFIG") {
+        return Ok(PathBuf::from(value));
+    }
+
+    let config_dir = dirs::config_dir()
+        .ok_or_else(|| "could not determine user config directory".to_string())?
+        .join("clanker");
+    Ok(config_dir.join("clanker.toml"))
+}
+
+fn default_state_dir() -> Result<PathBuf, String> {
+    if let Some(value) = env::var_os("CLANKER_HOME") {
+        return Ok(PathBuf::from(value));
+    }
+
+    let base = dirs::state_dir()
+        .or_else(dirs::data_local_dir)
+        .ok_or_else(|| "could not determine user state directory".to_string())?;
+    Ok(base.join("clanker"))
+}
+
+fn codex_skill_path() -> Result<PathBuf, String> {
+    let home = dirs::home_dir().ok_or_else(|| "could not determine home directory".to_string())?;
+    Ok(home.join(".codex/skills/clanker/SKILL.md"))
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -496,6 +624,63 @@ fn parse_string(value: &str) -> Result<String, String> {
     }
 }
 
+fn parse_string_array(value: &str) -> Result<Vec<String>, String> {
+    let value = value.trim();
+    if !value.starts_with('[') || !value.ends_with(']') {
+        return Err(format!("expected string array, got `{value}`"));
+    }
+
+    let inner = &value[1..value.len() - 1];
+    if inner.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+
+    inner
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(parse_string)
+        .collect()
+}
+
+fn prompt_with_runtime(base: &str, idle_timeout_seconds: Option<u64>) -> String {
+    let Some(seconds) = idle_timeout_seconds else {
+        return base.to_string();
+    };
+
+    let checks = seconds.div_ceil(10).max(1);
+    let mut prompt = base.to_string();
+    prompt.push_str("\n\nClanker continuous-mode runtime:");
+    prompt.push_str("\n- idle_timeout_seconds: ");
+    prompt.push_str(&seconds.to_string());
+    prompt.push_str("\n- idle_check_interval_seconds: 10");
+    prompt.push_str("\n- required_idle_checks: ");
+    prompt.push_str(&checks.to_string());
+    prompt.push_str("\n- on idle timeout: print CLANKER idle-timeout and exit normally");
+    prompt
+}
+
+fn prompt_with_ignores(base: &str, config_ignores: &[String], cli_ignores: &[String]) -> String {
+    let mut ignores = Vec::new();
+    for ignore in config_ignores.iter().chain(cli_ignores.iter()) {
+        if !ignore.trim().is_empty() && !ignores.contains(ignore) {
+            ignores.push(ignore.clone());
+        }
+    }
+
+    if ignores.is_empty() {
+        return base.to_string();
+    }
+
+    let mut prompt = base.to_string();
+    prompt.push_str("\n\nIgnore these paths while searching for Clanker work:");
+    for ignore in ignores {
+        prompt.push_str("\n- ");
+        prompt.push_str(&ignore);
+    }
+    prompt
+}
+
 fn parse_u64(value: &str) -> Result<u64, String> {
     value
         .parse::<u64>()
@@ -510,12 +695,12 @@ fn parse_bool(value: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_path(value: &str, install_dir: &Path) -> Result<PathBuf, String> {
+fn parse_path(value: &str, base_dir: &Path) -> Result<PathBuf, String> {
     let path = PathBuf::from(parse_string(value)?);
     if path.is_absolute() {
         Ok(path)
     } else {
-        Ok(install_dir.join(path))
+        Ok(base_dir.join(path))
     }
 }
 
@@ -559,11 +744,11 @@ impl State {
 
 impl Config {
     fn load() -> Result<Self, String> {
-        let install_dir = install_dir();
-        let config_path = env::var_os("CLANKER_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| install_dir.join("clanker.toml"));
-        let mut config = Self::default_with_install_dir(&install_dir);
+        let config_path = default_config_path()?;
+        let config_dir = config_path
+            .parent()
+            .ok_or_else(|| format!("invalid config path {}", config_path.display()))?;
+        let mut config = Self::default_with_config_dir(config_dir)?;
 
         let data = match fs::read_to_string(&config_path) {
             Ok(data) => data,
@@ -572,11 +757,25 @@ impl Config {
         };
 
         let mut section = String::new();
+        let mut pending_key: Option<String> = None;
+        let mut pending_value = String::new();
         for raw_line in data.lines() {
             let line = strip_toml_comment(raw_line).trim();
             if line.is_empty() {
                 continue;
             }
+
+            if let Some(key) = pending_key.as_ref() {
+                pending_value.push(' ');
+                pending_value.push_str(line);
+                if line.ends_with(']') {
+                    config.apply(&section, key, &pending_value, config_dir)?;
+                    pending_key = None;
+                    pending_value.clear();
+                }
+                continue;
+            }
+
             if let Some(name) = line
                 .strip_prefix('[')
                 .and_then(|line| line.strip_suffix(']'))
@@ -587,17 +786,26 @@ impl Config {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            config.apply(&section, key.trim(), value.trim(), &install_dir)?;
+            let key = key.trim();
+            let value = value.trim();
+            if value.starts_with('[') && !value.ends_with(']') {
+                pending_key = Some(key.to_string());
+                pending_value = value.to_string();
+                continue;
+            }
+            config.apply(&section, key, value, config_dir)?;
+        }
+
+        if let Some(key) = pending_key {
+            return Err(format!("unterminated array for `{key}`"));
         }
 
         Ok(config)
     }
 
-    fn default_with_install_dir(install_dir: &Path) -> Self {
-        let state_dir = env::var_os("CLANKER_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| install_dir.join(STATE_DIR));
-        Self {
+    fn default_with_config_dir(_config_dir: &Path) -> Result<Self, String> {
+        let state_dir = default_state_dir()?;
+        Ok(Self {
             logs_dir: state_dir.join(LOGS_DIR),
             state_dir,
             default_prompt: DEFAULT_PROMPT.to_string(),
@@ -606,9 +814,10 @@ impl Config {
             startup_grace_ms: DEFAULT_STARTUP_GRACE_MS,
             stop_timeout_ms: DEFAULT_STOP_TIMEOUT_MS,
             kill_after_timeout: false,
-            ttl_seconds: None,
+            idle_timeout_seconds: None,
             log_max_age_seconds: None,
-        }
+            ignore: Vec::new(),
+        })
     }
 
     fn apply(
@@ -616,16 +825,16 @@ impl Config {
         section: &str,
         key: &str,
         value: &str,
-        install_dir: &Path,
+        config_dir: &Path,
     ) -> Result<(), String> {
         match (section, key) {
             ("state", "dir") => {
-                self.state_dir = parse_path(value, install_dir)?;
+                self.state_dir = parse_path(value, config_dir)?;
                 if self.logs_dir.ends_with(LOGS_DIR) {
                     self.logs_dir = self.state_dir.join(LOGS_DIR);
                 }
             }
-            ("logs", "dir") => self.logs_dir = parse_path(value, install_dir)?,
+            ("logs", "dir") => self.logs_dir = parse_path(value, config_dir)?,
             ("logs", "max_age_seconds") => self.log_max_age_seconds = Some(parse_u64(value)?),
             ("process", "one_per_directory") => self.one_per_directory = parse_bool(value)?,
             ("process", "startup_grace_ms") => self.startup_grace_ms = parse_u64(value)?,
@@ -633,7 +842,11 @@ impl Config {
             ("process", "kill_after_timeout") => self.kill_after_timeout = parse_bool(value)?,
             ("clanker", "prompt") => self.default_prompt = parse_string(value)?,
             ("clanker", "codex_bin") => self.codex_bin = parse_string(value)?,
-            ("clanker", "ttl_seconds") => self.ttl_seconds = Some(parse_u64(value)?),
+            ("clanker", "idle_timeout_seconds") => {
+                self.idle_timeout_seconds = Some(parse_u64(value)?)
+            }
+            ("clanker", "ttl_seconds") => self.idle_timeout_seconds = Some(parse_u64(value)?),
+            ("clanker", "ignore") => self.ignore = parse_string_array(value)?,
             _ => {}
         }
         Ok(())
