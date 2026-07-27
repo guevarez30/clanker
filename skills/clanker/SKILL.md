@@ -214,11 +214,18 @@ Unless multiple comments clearly describe the same underlying issue, handle one 
 For the selected comment:
 
 1. Identify the root cause.
-2. Implement the smallest complete fix.
-3. Add or update tests when behavior changes.
-4. Avoid unrelated refactors.
-5. Preserve backward compatibility unless the comment explicitly requires a breaking change.
-6. Follow existing naming, error-handling, logging, and testing conventions.
+2. Immediately before editing any file, reread that file from disk.
+3. Confirm the Clanker comment and surrounding code still match your plan.
+4. Implement the smallest complete fix.
+5. Add or update tests when behavior changes.
+6. Avoid unrelated refactors.
+7. Preserve backward compatibility unless the comment explicitly requires a breaking change.
+8. Follow existing naming, error-handling, logging, and testing conventions.
+
+Developers may still be editing a file or may have saved changes since your
+last read. Never apply a patch based only on stale context gathered earlier in
+the run. If the file changed, reassess the instruction against the latest
+contents before editing.
 
 Do not merely silence a warning, bypass a check, disable a test, add an ignore directive, or delete failing behavior unless that is genuinely the correct resolution.
 
@@ -372,6 +379,7 @@ Do not:
 * Guess at business behavior when repository evidence is insufficient.
 * Commit, push, merge, or open a pull request unless explicitly instructed.
 * Continue retrying the same unsuccessful approach without investigating the failure.
+* Edit a file without rereading it immediately beforehand.
 
 If a Clanker instruction is ambiguous, use repository context to choose the safest minimal interpretation.
 
