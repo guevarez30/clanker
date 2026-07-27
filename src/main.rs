@@ -115,7 +115,7 @@ fn run() -> Result<(), String> {
     arg_required_else_help = true,
     about = "Spawn, monitor, and maintain Codex Clanker workers",
     long_about = "Manage Codex workers that resolve CLANKER comments in repositories.\n\nConfig lives in your user config directory by default. State and logs live in your user state directory. Override with CLANKER_CONFIG or CLANKER_HOME.",
-    after_help = "Examples:\n  clanker init\n  clanker start -C /repo/app\n  clanker list\n  clanker logs -f clanker-d635\n  clanker stop -C /repo/app\n  clanker prune\n  clanker nuke"
+    after_help = "Examples:\n  clanker init\n  clanker start\n  clanker start -C /repo/app\n  clanker list\n  clanker logs -f clanker-d635\n  clanker stop\n  clanker stop -C /repo/app\n  clanker prune\n  clanker nuke"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -339,6 +339,11 @@ fn stop(cwd: Option<PathBuf>, id: Option<&str>) -> Result<(), String> {
     let config = Config::load()?;
     let state = State::new(&config);
     state.ensure_dirs()?;
+    let cwd = if cwd.is_none() && id.is_none() {
+        Some(resolve_dir(PathBuf::from("."))?)
+    } else {
+        cwd
+    };
     let clankers = matching_clankers(&state, cwd.as_ref(), id)?;
 
     if clankers.is_empty() {

@@ -86,6 +86,7 @@ clanker logs -f <id-prefix>
 Stop workers:
 
 ```bash
+clanker stop
 clanker stop <id-prefix>
 clanker stop -C /path/to/repo
 ```
